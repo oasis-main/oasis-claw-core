@@ -1,6 +1,6 @@
 # oasis-claw
 
-Vanilla [openclaw](https://github.com/openclaw/openclaw) is a capable AI gateway, but it ships without answers to four production concerns: **what happens when the model is manipulated**, **where credentials go when the user pastes them**, **how you audit what the agent actually did**, and **what stops a malicious skill from the registry running before you ever look at it**. oasis-claw is a thin plugin layer that fills exactly those gaps — no fork, no divergence from upstream, eleven focused extensions on top of the standard plugin SDK. Six are the security/observability surface; five ship capability: voice (`oasis-voice`), LLM routing (`model-switcher`), headless browser (`browser`), local embeddings (`oasis-semantics`), and the biomimetic sleep/wake lifecycle (`sleep-cycle` — doze mutex, nightly session compact+reset, waking summary). Private long-term memory is the bundled upstream `memory-core` plugin, enabled and configured (not forked) with nightly dreaming consolidation on by default. Anything we vendor in from upstream (currently just `browser`) is pinned, audited, and refresh-gated — see [AUDIT_LOG.md](./AUDIT_LOG.md).
+Vanilla [openclaw](https://github.com/openclaw/openclaw) is a capable AI gateway, but it ships without answers to four production concerns: **what happens when the model is manipulated**, **where credentials go when the user pastes them**, **how you audit what the agent actually did**, and **what stops a malicious skill from the registry running before you ever look at it**. oasis-claw is a thin plugin layer that fills exactly those gaps — no fork of the openclaw source, and 18 extensions under `extensions/` on top of the standard plugin SDK. The security and observability extensions are `prompt-injection-reporting`, `secrets-vault`, `approval-gate`, `session-history`, `clawhub-skill-audit`, `oasis-reviewer` (tool-call reviewer) and `operating-system-sandbox` (withholds gitignored and secret-shaped file contents from tool results). The other extensions supply capability: shared state (`dot-swarm`), voice (`oasis-voice`, `oasis-voice-control`), LLM routing (`model-switcher`, `genconfig`), headless browser (`browser`), web search (`oasis-brave-search`, plugin id `brave`), local embeddings (`oasis-semantics`), file search (`oasis-find`), inter-bot mail (`oasis-reach`), and the session lifecycle (`sleep-cycle` — waking summary after the daily session reset, and the `sleep_deep` tool for a manual reset). Private long-term memory is the bundled upstream `memory-core` plugin, enabled and configured (not forked) with nightly dreaming consolidation on by default. Anything we vendor in from upstream (currently just `browser`) is pinned, audited, and refresh-gated — see [AUDIT_LOG.md](./AUDIT_LOG.md).
 
 ## Concepts — the mental model
 
@@ -26,8 +26,8 @@ carry history and compact themselves when they approach the context ceiling.
 container. `IDENTITY.md` and `SOUL.md` define who it is; `.swarm/` holds
 coordination state it manages itself.
 
-**Plugin (extension).** A capability, loaded at boot. The eleven in this repo are
-listed in the table below. A plugin's agent tools are silently uncallable unless
+**Plugin (extension).** A capability, loaded at boot. The 18 in this repo are
+in `extensions/`, and the section "Plugins" below describes them. A plugin's agent tools are silently uncallable unless
 they are also declared in the manifest's `contracts.tools` — a real and
 easy-to-miss trap.
 
@@ -38,7 +38,10 @@ internet). Sidecars are reached by container name over a private network.
 **Reviewer.** The gate between the agent deciding to run something and it
 actually running. Layer 1 is deterministic regex; Layer 2 is a model judging the
 call against a written constitution. Verdicts are allow, deny, or escalate —
-where escalate means a human is asked and a timeout means no.
+where escalate means a human is asked and a timeout means no. The reviewer is the
+`oasis-reviewer` extension. `OASIS_REVIEWER_MODE` sets the reviewer mode:
+`shadow` (the default, audit only) or `enforce`. `OASIS_REVIEWER_L2` sets the
+Layer 2 mode: `off` (the default), `shadow`, or `enforce`.
 
 **Role file.** `role.yaml`, the declarative per-bot policy: which commands are
 allowed, which hosts are reachable, which directories are mounted.
@@ -70,12 +73,12 @@ transcript exists whatever the model claims it did.
 | No agent-side injection reporting | `prompt-injection-reporting` | Agent calls `report_injection` when it detects manipulation; signed JSONL entry + Telegram operator alert |
 | Credentials land in plaintext in LLM context | `secrets-vault` | AES-256-GCM at-rest vault; agent gets an opaque handle, not plaintext; redaction hook strips secrets before any JSONL write |
 | Sensitive actions execute without human sign-off | `approval-gate` | `forward_captcha` tool routes CAPTCHA images through Telegram and returns the operator's typed solution; API approval policy hooks for HTTP requests |
-| No immutable session transcript | `session-history` | Append-only JSONL at `llm_input`, `llm_output`, and `tool_call` events; sandbox invariant tests verify the writer never escapes its `logDir` |
-| Agent loses all context on session reset | `dot-swarm` | Shared `.swarm/` stigmergy: injects `state.md` + `queue.md` into every session's memory section via `registerMemoryPromptSupplement`, provides the `swarm_read` + `compact` tools, and registers the `swarm-compact` CompactionProvider so context-ceiling compaction resumes from the agent's own handoff note |
+| No immutable session transcript | `session-history` | Append-only JSONL at `session_start`, `session_end`, `llm_input`, `llm_output`, `before_tool_call`, and `after_tool_call` events; sandbox invariant tests verify the writer never escapes its `logDir` |
+| Agent loses all context on session reset | `dot-swarm` | Shared `.swarm/` stigmergy: injects a size and staleness status line for `state.md` + `queue.md` (not their content) into every session's memory section via `registerMemoryPromptSupplement`, provides the `swarm_read` + `compact` tools, and registers the `swarm-compact` CompactionProvider so context-ceiling compaction resumes from the agent's own handoff note |
 | Memory never consolidates — agent forgets recent work | `memory-core` (bundled, configured) | Vanilla openclaw ships `memory-core` with `dreaming` off; oasis-claw enables it by default — a nightly light→REM→deep sweep promotes recent recalls into durable `MEMORY.md` and writes a Dream Diary |
 | Clawhub skills install with zero security review | `clawhub-skill-audit` | Auto-fires an Opus 4.7 audit on every newly installed skill (SKILL.md + bundled scripts), writes an immutable JSON trail, and optionally quarantines `block`-verdict skills before they're loaded by an agent |
-| LLM provider is hardcoded per session | `model-switcher` | `setmodel` agent tool + `/setmodel` slash command for hot-swapping the active model without a recreate; optional `allowedProviders` lock-down |
-| No native voice (TTS / streaming STT) | `oasis-voice` | Registers as openclaw `SpeechProvider` + `RealtimeTranscriptionProvider`; lite tier is Piper TTS + Moonshine STT, runnable on a laptop CPU |
+| LLM provider is hardcoded per session | `model-switcher` | `switch_model`, `current_model` and `list_model_tiers` agent tools + `/setmodel` slash command for hot-swapping the active model without a recreate; optional `allowedProviders` lock-down (env `OASIS_MODEL_SWITCHER_ALLOWED_PROVIDERS`) |
+| No native voice (TTS / streaming STT) | `oasis-voice` | Registers as openclaw `SpeechProvider` + `RealtimeTranscriptionProvider` + media-understanding provider; lite tier is Piper TTS + Moonshine STT, runnable on a laptop CPU |
 | No headless browser tool — vendored from upstream | `browser` | Chromium via Playwright with control-auth, SSRF guards, and `evaluateEnabled` forced off-by-default at our config layer; pinned + audited per [AUDIT_LOG.md](./AUDIT_LOG.md) |
 
 ### Security
@@ -98,14 +101,14 @@ Every LLM input, output, and tool call is written to an append-only JSONL file b
 
 ## Running the fleet: Docker, Podman, or Colima
 
-The runtime image bakes all eleven extensions in at build time. Credentials come from `.env`. The build also pulls in pinned Chromium + Playwright via the `browser` plugin (~400MB on top of bookworm-slim). See [AUDIT_LOG.md](./AUDIT_LOG.md) for the per-plugin audit verdicts that gate every release.
+The runtime image copies all 18 extension directories in at build time. At boot, `scripts/runtime-entrypoint.sh` links 16 of them with `openclaw plugins install --link`. The image build bundles `operating-system-sandbox` into the openclaw install instead. The entrypoint does not link `genconfig`. Credentials come from `.env`. The build also pulls in pinned Chromium + Playwright via the `browser` plugin (~400MB on top of bookworm-slim). See [AUDIT_LOG.md](./AUDIT_LOG.md) for the per-plugin audit verdicts that gate every release.
 
 ```sh
 cp .env.example .env
 # Fill in ANTHROPIC_API_KEY (or another provider — see below),
 # OASIS_TELEGRAM_BOT_TOKEN, OASIS_TELEGRAM_CHAT_ID
 
-make rebuild        # first boot: builds image, starts container
+make rebuild        # first boot: builds image, starts the oasis-claw-runtime container
 make healthz        # → {"ok":true}
 make logs           # tail gateway logs
 make smoke          # plugin registration smoke test (mock API, no live LLM)
@@ -189,6 +192,8 @@ Streaming over stdin, rather than bind-mounting the source directory, also remov
 | `make assets-set BOT=x AVATAR=f.png` | Swap a bot's avatar + reload | Giving a bot a new face (add `RELOAD=0` to defer) |
 | `make assets-show BOT=x` | Open a bot's current avatar | Eyeballing before/after a swap |
 
+The root `Makefile` controls the `openclaw` service in `docker-compose.runtime.yml` (container `oasis-claw-runtime`). `make help` lists every target with its description.
+
 ### Managing bot avatars
 
 Each bot's face is an image under `workspace/avatars/`, referenced from the
@@ -228,19 +233,21 @@ example.
 conversation: the same agent, sessions, tools, and reviewer prompts you get from
 a chat channel.
 
-Most bots in this fleet publish **no host port** — they sit on an internal
+Sandboxed bots publish **no host port** — they sit on an internal
 network with the egress proxy as their only exit. So run the TUI *inside* the
-container:
+container. For the base runtime container in this repo:
 
 ```bash
-docker exec -it oasis-claw-lyra openclaw chat
+docker exec -it oasis-claw-runtime openclaw chat
 ```
 
 Podman is identical — swap the command:
 
 ```bash
-podman exec -it oasis-claw-lyra openclaw chat
+podman exec -it oasis-claw-runtime openclaw chat
 ```
+
+A bot from a per-host `bots/` overlay uses its own container name, for example `oasis-claw-<name>`.
 
 Useful flags (`openclaw tui --help` for the rest):
 
@@ -263,15 +270,15 @@ Leave with `Ctrl-C`. The session persists — reconnecting resumes it.
 docker exec oasis-claw-runtime openclaw dashboard --no-open
 ```
 
-The gateway serves it at `http://127.0.0.1:<published-port>/`, and it is
+The gateway serves it at `http://localhost:<published-port>/`, and it is
 **token-authenticated**. Inside a container there is no browser to hand the token
 to, so append it yourself as a URL fragment:
 
 ```
-http://127.0.0.1:18789/#token=<gateway-token>
+http://localhost:18789/#token=<gateway-token>
 ```
 
-Get the token with `make BOT=<name> token`, or read
+`docker-compose.runtime.yml` publishes port 18789 on the loopback interface only. Get the token with `make token`, or read
 `/home/node/.openclaw/.gateway-token` in the container.
 
 The Control UI gives you chat, session history, channel status, model and plugin
@@ -285,29 +292,33 @@ loopback port for that bot if you want the browser.
 
 ## Everyday operations
 
-A cookbook for the tasks that come up most. `BOT=<name>` selects the bot;
-`make list` shows the names.
+A cookbook for the tasks that come up most. The root `Makefile` targets below
+act on the base runtime container, `oasis-claw-runtime`. `make fleet` lists every
+bot. A per-host `bots/Makefile` (gitignored, not in this repo) can add
+per-bot targets in the form `make -C bots BOT=<name> <target>`.
 
 | Task | Command |
 |---|---|
-| Start everything | `make up-all` |
-| Start or restart one bot | `make BOT=vega up` / `make BOT=vega restart` |
-| Pick up an `.env` or `role.yaml` change | `make BOT=vega recreate` |
-| Pick up a Dockerfile or extension change | `make BOT=vega rebuild` |
-| Watch what a bot is doing | `make BOT=vega logs` |
-| Health and plugin count | `make BOT=vega status` |
-| Shell inside a bot | `make BOT=vega shell` |
-| Talk to a bot | `docker exec -it oasis-claw-vega openclaw chat` |
-| Stop everything, keep data | `make down` |
+| Start the runtime | `make up` |
+| Restart the gateway | `make restart` |
+| Pick up an `.env` or `role.yaml` change | `make recreate` |
+| Pick up a Dockerfile or extension change | `make rebuild` |
+| Watch what the bot is doing | `make logs` |
+| Health and plugin count | `make status` |
+| Shell inside the bot | `make shell` |
+| Talk to the bot | `docker exec -it oasis-claw-runtime openclaw chat` |
+| Stop and remove the container, keep data | `make down` |
 | Which engine am I on? | `make engine` |
 
 Reading further:
 
-- **Model not answering?** `make BOT=<name> logs` first. A provider error, an
+- **Model not answering?** `make logs` first. A provider error, an
   expired key, and a reviewer denial look nothing alike in the log.
-- **Tool calls all failing?** Check the reviewer. `OASIS_REVIEWER_L2=enforce`
-  with an unreachable judge model fails *closed* — every call is denied. This
-  has bitten this fleet before.
+- **Tool calls all failing?** Check the reviewer. With `OASIS_REVIEWER_L2=enforce`,
+  a judge model that does not answer in `OASIS_REVIEWER_L2_TIMEOUT_MS` (default
+  12000) counts as unavailable. For a bot that requires constitutional review, the
+  reviewer then fails *closed* and denies the call. For other bots, the Layer 1
+  verdict applies.
 - **Bot can't reach a host?** It is the egress proxy allowlist, not DNS. Each
   sandboxed bot exits through one proxy with an explicit host list.
 - **Changed a plugin?** `rebuild`, not `recreate`. Extensions are baked into the
@@ -334,47 +345,57 @@ Tracked files stay generic. `scripts/git-hooks/censor_check.py --install .` adds
 
 The gateway is provider-agnostic. The active language model is a single config value — swap it without touching plugin code, rebuilding the image, or rewriting prompts. Works the same whether you're running locally on a MacBook or deployed to EC2.
 
-Set `OPENCLAW_DEFAULT_MODEL` in `.env` and run `make recreate`. The entrypoint writes it into `openclaw.json` on every boot.
+Set `OPENCLAW_DEFAULT_MODEL` in `.env` and run `make recreate`. The entrypoint (`scripts/runtime-entrypoint.sh`) uses a seed-once rule:
+
+1. The entrypoint writes the `.env` value into `agents.defaults.model.primary` in `openclaw.json`. It records the seeded value in `oasis-model-seed.json` beside `openclaw.json`.
+2. On a later boot, the entrypoint applies a changed `.env` value only if the current model still equals the seeded value.
+3. If someone changed the model from chat (for example with `/setmodel`), the entrypoint keeps that model.
+4. Set `OPENCLAW_DEFAULT_MODEL_FORCE=1` to apply the `.env` value in all cases.
+
+With no `OPENCLAW_DEFAULT_MODEL` and no configured model, the entrypoint uses `oasis-generation/claude-sonnet-5-5`. That provider needs an oasis-generation gateway, so set `OPENCLAW_DEFAULT_MODEL` for a standalone install.
+
+The model strings below come from the `model-switcher` tier table (`extensions/model-switcher/index.ts`).
 
 ```bash
-# Anthropic (default)
+# Anthropic
 ANTHROPIC_API_KEY=sk-ant-...
 OPENCLAW_DEFAULT_MODEL=anthropic/claude-sonnet-4-6
+# also: anthropic/claude-haiku-4-5  anthropic/claude-opus-4-7
 
 # Google Gemini
 GEMINI_API_KEY=...
-OPENCLAW_DEFAULT_MODEL=gemini/gemini-2.0-flash
-# also: gemini/gemini-2.5-pro  gemini/gemini-2.5-flash
+OPENCLAW_DEFAULT_MODEL=google/gemini-3.1-flash-lite
+# also: google/gemini-3.6-flash  google/gemini-3.1-pro-preview
 
 # OpenAI
 OPENAI_API_KEY=...
-OPENCLAW_DEFAULT_MODEL=openai/gpt-4o
-# also: openai/o3  openai/o4-mini  openai/gpt-4o-mini
+OPENCLAW_DEFAULT_MODEL=openai/gpt-5.5
+# also: openai/gpt-5.4-mini  openai/gpt-5.5-pro
 
 # Amazon Bedrock (IAM credentials, no API key)
 AWS_ACCESS_KEY_ID=...
 AWS_SECRET_ACCESS_KEY=...
 AWS_REGION=us-east-1
-OPENCLAW_DEFAULT_MODEL=bedrock/anthropic.claude-sonnet-4-5-v1:0
-# also: bedrock/amazon.nova-pro-v1:0  bedrock/meta.llama3-70b-instruct-v1:0
+OPENCLAW_DEFAULT_MODEL=amazon-bedrock/<bedrock-model-id>
 
 # Ollama — fully local, runs on the Mac host
 # Pull the model first: `ollama pull llama3.3`
-# No API key. compose already wires host.docker.internal → host gateway.
+# No API key. docker-compose.runtime.yml maps host.docker.internal to the host
+# gateway and sets OLLAMA_HOST (default http://host.docker.internal:11434).
 OPENCLAW_DEFAULT_MODEL=ollama/llama3.3
 # also: ollama/qwen3  ollama/mistral  ollama/deepseek-r1
 ```
 
-**Live swap** (no recreate needed if the API key is already in the container):
+**Live swap** (no recreate needed if the API key is already in the container). Use `/setmodel` in chat, or:
 
 ```sh
 make shell
-openclaw config set agents.defaults.model.primary "gemini/gemini-2.0-flash"
+openclaw config set agents.defaults.model.primary "google/gemini-3.1-flash-lite"
 exit
 make restart
 ```
 
-The `.env.example` in the repo documents all four priority providers with every model string and required credential.
+The repo root also has `.env.example` as a template for `.env`.
 
 ---
 
@@ -384,9 +405,9 @@ Most of what we ship is our own code. But for capabilities that already exist up
 
 1. **Vendor, don't fork.** We `cp -R` the upstream plugin into `extensions/<id>/` and record the source commit in `extensions/<id>/UPSTREAM`. The vendored tree is buildable as-is; any local modifications live as numbered patches in `extensions/<id>/patches/` and are also applied to `src/` so there's a single working tree.
 2. **Three layered pins, separately bumpable.** For plugins with binary dependencies, we pin (a) the openclaw plugin source SHA, (b) any JS library version (e.g. `playwright-core`), and (c) the binary blob revision (e.g. Chromium revision). A CVE at any one layer can be addressed without touching the others. The Dockerfile asserts the pinned binary path exists at build time so a silently-republished build trips the build, not a deploy.
-3. **Audit before merge.** Every vendored plugin is fed to `clawhub-skill-audit` in `--inspect` mode (Opus 4.7, multi-turn, with budgeted file inspection from the plugin source tree). Verdicts of `pass` / `warn` / `block` and the full inspection trail are written under `vendor/sandbox-skill-audit/_meta/<id>.audit-verdict.json`. Server-side rule: any high-severity unaudited path or medium+ auditability finding caps the verdict at `warn` and blocks `pass`. For the `browser` plugin we ran four targeted audit slices (broad / auth / SSRF / evaluate / AI-loop) to drive `pct_visible` above 70% on the security-sensitive surface. The verdict files and the runbook are in [AUDIT_LOG.md](./AUDIT_LOG.md).
-4. **Findings become entrypoint config, not aspirational docs.** The browser audit found that upstream defaults `evaluateEnabled = true`. The fix isn't a doc note; it's a literal line in [`scripts/runtime-entrypoint.sh`](scripts/runtime-entrypoint.sh) that writes `browser.evaluateEnabled = false` into `openclaw.json` on every boot. Removing that line requires writing the per-session opt-in + audit-log patches first (CLAW-015).
-5. **Refresh, don't auto-merge.** The CLAW-016 weekly job (`scripts/refresh-browser-plugin.sh`) `rsync`s upstream into a scratch tree, replays our patches, re-runs the audit, and either opens a PR (success) or an issue (conflict / new high-severity finding). The refresh job is the **only** mechanism by which upstream code reaches a deployed image — until the PR merges, our `extensions/browser/` stays at the pinned SHA. That property is load-bearing: it converts "supply-chain drift" into "a normal commit on top, gated by an audit."
+3. **Audit before merge.** Every vendored plugin is fed to `clawhub-skill-audit` in `--inspect` mode (Opus 4.7, multi-turn, with budgeted file inspection from the plugin source tree). Verdicts of `pass` / `warn` / `block` and the full inspection trail are written under `vendor/sandbox-skill-audit/_meta/<id>.audit-verdict.json`. Server-side rule: any high-severity unaudited path or medium+ auditability finding caps the verdict at `warn` and blocks `pass`. For the `browser` plugin we ran one broad audit and four targeted slices (auth / SSRF / evaluate / AI-loop) to drive `pct_visible` above 70% on the security-sensitive surface. The verdict files and the runbook are in [AUDIT_LOG.md](./AUDIT_LOG.md).
+4. **Findings become entrypoint config, not aspirational docs.** The browser audit found that upstream defaults `evaluateEnabled = true`. The fix isn't a doc note; it's a literal line in [`scripts/runtime-entrypoint.sh`](scripts/runtime-entrypoint.sh) that writes `browser.evaluateEnabled = false` into `openclaw.json` on every boot. Removing that line requires writing the per-session opt-in + audit-log patches first.
+5. **Refresh, don't auto-merge.** The weekly refresh job (`scripts/refresh-browser-plugin.sh`) `rsync`s upstream into a scratch tree, replays our patches, re-runs the audit, and either opens a PR (success) or an issue (conflict / new high-severity finding). The refresh job is the **only** mechanism by which upstream code reaches a deployed image — until the PR merges, our `extensions/browser/` stays at the pinned SHA. That property is load-bearing: it converts "supply-chain drift" into "a normal commit on top, gated by an audit."
 6. **Upstream-bumps publish to the same log.** Every audit verdict, refresh PR, and CVE response gets a timestamped row in [AUDIT_LOG.md](./AUDIT_LOG.md). It's the single place to see what's been audited, when, by what model, with what verdict, and what mitigations are in force.
 
 When a Chromium CVE drops in the gap window between Google's patch and Playwright's release, our mitigations in priority order are: (a) tighten `navigation-guard` allowlist via patch + rebuild, (b) flip `enabledByDefault: false` as a kill switch (voice/messaging stay up; only browser-tool agents are affected), (c) build our own Chromium tarball as escalation. The runbook lives in [extensions/browser/UPSTREAM](./extensions/browser/UPSTREAM).
@@ -403,7 +424,7 @@ Agent-callable `report_injection` tool. The model invokes it when it detects wha
 - Emits a Telegram alert to the operator chat (if configured)
 - Returns acknowledgement to the model so it can continue with hardened behaviour
 
-The cross-cutting `adversarial.test.ts` (22 tests) lives here as the end-to-end backstop for the security feature set.
+The cross-cutting `src/adversarial.test.ts` (27 test cases) lives here as the end-to-end backstop for the security feature set.
 
 ### `extensions/secrets-vault`
 
@@ -427,13 +448,13 @@ Browser navigation approvals are handled entirely by upstream's `approvals.exec`
 
 ### `extensions/session-history`
 
-Append-only JSONL session transcripts hooked at `llm_input`, `llm_output`, and `tool_call` events. Includes the `sandbox-isolation.test.ts` invariant suite which verifies the JSONL writer never escapes its configured `logDir` even under adversarial path inputs.
+Append-only JSONL session transcripts hooked at `session_start`, `session_end`, `llm_input`, `llm_output`, `before_tool_call`, and `after_tool_call` events. The entrypoint sets `hooks.allowConversationAccess: true` for this plugin, because a non-bundled plugin needs it to receive `llm_input` and `llm_output`. Includes the `src/sandbox-isolation.test.ts` invariant suite which verifies the JSONL writer never escapes its configured `logDir` even under adversarial path inputs.
 
 ### `extensions/dot-swarm`
 
-Memory prompt supplement that injects the contents of `.swarm/state.md`, `.swarm/queue.md`, and any other configured peer files into the agent's memory section at session start. Registers via `api.registerMemoryPromptSupplement` — **non-exclusive**, so it coexists cleanly with `memory-core`, `memory-lancedb`, `memory-wiki`, and `active-memory` rather than competing for the `kind: "memory"` slot.
+Memory prompt supplement that injects a size and staleness status line for `.swarm/state.md`, `.swarm/queue.md`, and any other configured peer files into the agent's memory section at session start. The supplement does not inject the file content. The agent reads the content with `swarm_read` or `memory_search`. Registers via `api.registerMemoryPromptSupplement` — **non-exclusive**, so it coexists cleanly with `memory-core`, `memory-lancedb`, `memory-wiki`, and `active-memory` rather than competing for the `kind: "memory"` slot.
 
-Also registers a `swarm_read` agent tool for explicit mid-session re-reads (when stigmergic state has been updated by a sibling agent or the operator).
+Also registers the `swarm_read` and `compact` agent tools. `swarm_read` reads the files mid-session (when stigmergic state has been updated by a sibling agent or the operator).
 
 Configuration:
 
@@ -442,17 +463,21 @@ Configuration:
   "plugins": {
     "entries": {
       "dot-swarm": {
-        "swarmDir": "/path/to/repo/.swarm",
-        "includeFiles": ["state.md", "queue.md", "memory.md"],
-        "maxBytes": 32768,
-        "registerSwarmReadTool": true
+        "config": {
+          "swarmDir": "/path/to/repo/.swarm",
+          "includeFiles": ["state.md", "queue.md", "memory.md"],
+          "maxBytes": 24576,
+          "registerSwarmReadTool": true
+        }
       }
     }
   }
 }
 ```
 
-If `swarmDir` is omitted, the plugin probes `$PWD/.swarm` first and falls back to `~/.openclaw/.swarm`. Tracks under oasis-x ORG-030.
+The plugin defaults are `includeFiles: ["state.md", "queue.md"]` and `maxBytes: 32768`. If `swarmDir` is omitted, the plugin probes `$PWD/.swarm` first and falls back to `~/.openclaw/.swarm`.
+
+The runtime entrypoint sets `swarmDir` from `OASIS_SWARM_DIR` and `maxBytes` from `OASIS_SWARM_MAX_BYTES` (default 24576). If `OASIS_SWARM_DIR` is empty, the entrypoint disables `dot-swarm`.
 
 ### `extensions/clawhub-skill-audit`
 
@@ -473,21 +498,39 @@ Configuration:
   "plugins": {
     "entries": {
       "clawhub-skill-audit": {
-        "anthropicApiKey": "...",
-        "auditModel": "claude-opus-4-7",
-        "skillsDirs": ["./skills", "~/.openclaw/skills"],
-        "auditLogDir": "~/.openclaw/logs/skill-audits",
-        "quarantineDir": "~/.openclaw/quarantine/skills",
-        "telegramBotToken": "...",
-        "telegramAlertChatId": "...",
-        "pollIntervalMs": 30000
+        "config": {
+          "anthropicApiKey": "...",
+          "auditModel": "claude-opus-4-7",
+          "skillsDirs": ["./skills", "~/.openclaw/skills"],
+          "auditLogDir": "~/.openclaw/logs/skill-audits",
+          "quarantineDir": "~/.openclaw/quarantine/skills",
+          "telegramBotToken": "...",
+          "telegramAlertChatId": "...",
+          "pollIntervalMs": 30000
+        }
       }
     }
   }
 }
 ```
 
-`anthropicApiKey` falls back to the `ANTHROPIC_API_KEY` env var if unset (so you don't have to copy the key into `openclaw.json`). `auditModel` defaults to `claude-opus-4-7` — the strong audit model is the point of the plugin, only override for cost-trial. With `quarantineDir` unset, the plugin is audit-only: it will log and alert but never move files.
+`anthropicApiKey` falls back to the `ANTHROPIC_API_KEY` env var if unset (so you don't have to copy the key into `openclaw.json`). The Telegram keys fall back to `OASIS_TELEGRAM_BOT_TOKEN` and `OASIS_TELEGRAM_CHAT_ID`. The schema also accepts `maxBytesPerFile` and `maxFilesPerSkill`. The entrypoint sets `quarantineDir` from `OASIS_SKILL_AUDIT_QUARANTINE_DIR` when that variable is set. `auditModel` defaults to `claude-opus-4-7` — the strong audit model is the point of the plugin, only override for cost-trial. With `quarantineDir` unset, the plugin is audit-only: it will log and alert but never move files.
+
+### Other extensions
+
+Each directory has an `openclaw.plugin.json` manifest with the full description and config schema.
+
+| Extension | What it does | Boot control |
+|---|---|---|
+| `oasis-reviewer` | `before_tool_call` reviewer: Layer 1 policy rules and Layer 2 constitution judge | `OASIS_REVIEWER_MODE`, `OASIS_REVIEWER_L2` |
+| `operating-system-sandbox` | Withholds gitignored and secret-shaped file contents from Read and Bash tool results; file metadata still passes | `OASIS_SHROUD_ROOTS`, `OASIS_SHROUD_ENFORCE` |
+| `oasis-reach` | Inter-bot mail tools (`reach_send`, `reach_inbox`, `reach_read`, `reach_thread`, `reach_help`, `reach_grant_request`) and an unread-count supplement | `OASIS_REACH_ENABLE=1` |
+| `oasis-find` | Root-confined read-only search tools (`fs_glob`, `fs_grep`, `fs_help`, `deep_search`) | `OASIS_FIND_ROOTS` |
+| `oasis-brave-search` | Registers the Brave `web_search` provider that openclaw ships but does not register (plugin id `brave`) | `BRAVE_API_KEY` |
+| `oasis-semantics` | Memory-core embedding provider backed by the `oasis-semantics` sidecar (see `vendor/oasis-semantics/README.md`) | — |
+| `oasis-voice-control` | `voice_list` and `voice_set` tools for the `oasis-voice` sidecar | — |
+| `sleep-cycle` | `before_reset` hook and memory supplement that carry a waking summary across openclaw's daily session reset; `sleep_deep` tool for a manual reset | `OASIS_SLEEP_ENABLED`, `OASIS_SLEEP_TZ` |
+| `genconfig` | `/genconfig` command and read-only tools for per-model inference profiles on an oasis-generation gateway. The entrypoint does not link this extension. | — |
 
 ### Memory & lifecycle — `memory-core` + `dot-swarm`
 
@@ -501,7 +544,7 @@ Private memory and shared coordination are deliberately separate concerns.
     "entries": {
       "memory-core": {
         "config": {
-          "dreaming": { "enabled": true, "frequency": "0 3 * * *", "timezone": "America/New_York" }
+          "dreaming": { "enabled": true, "frequency": "20 22 * * *", "timezone": "America/New_York" }
         }
       }
     }
@@ -509,29 +552,32 @@ Private memory and shared coordination are deliberately separate concerns.
 }
 ```
 
-The nightly light→REM→deep sweep ranks recent recalls, promotes durable ones into `MEMORY.md`, and writes a Dream Diary. Without it, recall works but memory never grows — the agent "forgets" recent work.
+The entrypoint sets these values with setdefault semantics, so an edit in `openclaw.json` survives the next boot. The nightly (22:20) light→REM→deep sweep ranks recent recalls, promotes durable ones into `MEMORY.md`, and writes a Dream Diary. Without it, recall works but memory never grows — the agent "forgets" recent work.
 
-**Shared coordination** is `dot-swarm` — the `.swarm/` stigmergy surface. Beyond injecting `state.md` + `queue.md` into the memory prompt, it provides the `compact` tool and the `swarm-compact` `CompactionProvider`: the agent writes a handoff note into `.swarm/state.md`, and at the context ceiling openclaw's compaction serves that note back instead of a generic summary. Activated by `agents.defaults.compaction.provider: "swarm-compact"`, which the runtime entrypoint pins.
+**Shared coordination** is `dot-swarm` — the `.swarm/` stigmergy surface. Beyond the `state.md` + `queue.md` status line in the memory prompt, it provides the `compact` tool and the `swarm-compact` `CompactionProvider`: the agent writes a handoff note into `.swarm/state.md`, and at the context ceiling openclaw's compaction serves that note back instead of a generic summary. Activated by `agents.defaults.compaction.provider: "swarm-compact"`, which the runtime entrypoint pins.
 
 ### Configuration reference
 
-Each plugin reads its own block under `plugins.entries` in `~/.openclaw/openclaw.json`. The runtime entrypoint (`scripts/runtime-entrypoint.sh`) merges these automatically from environment variables on each boot — you don't edit the JSON directly.
+Each plugin reads its own block under `plugins.entries.<id>.config` in `~/.openclaw/openclaw.json`. The runtime entrypoint (`scripts/runtime-entrypoint.sh`) merges these defaults on each boot — you don't edit the JSON directly. Most keys use setdefault semantics, so a manual edit survives a reboot.
+
+The entrypoint does not write Telegram credentials into `openclaw.json`. The four alerting plugins (`prompt-injection-reporting`, `secrets-vault`, `approval-gate`, `clawhub-skill-audit`) read `OASIS_TELEGRAM_BOT_TOKEN` and `OASIS_TELEGRAM_CHAT_ID` from the environment. The `telegramBotToken` and chat-id config keys stay valid as a manual override.
 
 ```json
 {
   "plugins": {
     "entries": {
-      "prompt-injection-reporting": {
-        "telegramBotToken": "...",
-        "telegramAlertChatId": "...",
-        "attackLogDir": "~/.openclaw/logs/attacks"
+      "prompt-injection-reporting": { "config": { "attackLogDir": "~/.openclaw/logs/attacks" } },
+      "secrets-vault": { "config": { "secretsDir": "~/.openclaw/state/secrets" } },
+      "approval-gate": { "config": {} },
+      "session-history": {
+        "config": { "logDir": "~/.openclaw/logs/history" },
+        "hooks": { "allowConversationAccess": true }
       },
-      "secrets-vault": { "secretsDir": "~/.openclaw/state/secrets" },
-      "approval-gate": { "telegramBotToken": "...", "telegramChatId": "..." },
-      "session-history": { "logDir": "~/.openclaw/logs/history" },
       "clawhub-skill-audit": {
-        "auditLogDir": "~/.openclaw/logs/skill-audits",
-        "skillsDirs": ["~/.openclaw/skills"]
+        "config": {
+          "auditLogDir": "~/.openclaw/logs/skill-audits",
+          "skillsDirs": ["~/.openclaw/skills", "~/.openclaw/workspace/skills"]
+        }
       }
     }
   }
@@ -559,23 +605,24 @@ We tried the fork pattern twice (`hyperclaw`, `oasis-claw-archive-2026-03`). Bot
 
 By keeping openclaw as a submodule and our plugins as first-class code in this repo:
 
-- Upstream upgrades are a single tag bump in `.gitmodules` — no merge conflicts on 7,000+ commits of unrelated changes
+- Upstream upgrades are a version bump (`OPENCLAW_VERSION` in `Dockerfile.runtime`) plus a submodule pointer bump — no merge conflicts on 7,000+ commits of unrelated changes
 - Upstream security fixes (gateway secret redaction, hello-ok auth, hook fallback bypass, session identity scoping) are inherited automatically on the next bump
-- Our plugins ship as standard npm packages on top of any compatible openclaw release
-- The container-native deployment story is cleaner: one Dockerfile, no patching
+- Our plugins are standard openclaw plugin packages that load on a compatible openclaw release
+- The container-native deployment story is cleaner: one runtime Dockerfile. `Dockerfile.runtime` does apply four small build-time patches to the installed openclaw (`scripts/patch-openclaw-*.mjs`); each script header explains its patch
 
 ## Upstream pin
 
-`vendor/openclaw/` is pinned to **`v2026.4.26`** (commit `be8c24633a`). The pin is deliberate: we bump it on a schedule, never automatically, so we control when upstream changes land.
+`vendor/openclaw/` is pinned to **`v2026.7.1-2`** (commit `0790d9f593a`). The runtime image does not build from this submodule: `Dockerfile.runtime` installs `openclaw@${OPENCLAW_VERSION}` from npm (`OPENCLAW_VERSION=2026.7.1-2`). The submodule is the source tree for audits, and it must match `OPENCLAW_VERSION`. The pin is deliberate: we bump it on a schedule, never automatically, so we control when upstream changes land.
 
 ### Bumping the openclaw pin
 
 ```sh
 cd vendor/openclaw
 git fetch --tags
-git checkout v2026.X.Y          # whatever the new stable tag is
+git checkout v2026.X.Y          # the tag that matches the new OPENCLAW_VERSION
 cd ../..
-git add vendor/openclaw .gitmodules
+# set ARG OPENCLAW_VERSION in Dockerfile.runtime to the same version
+git add vendor/openclaw Dockerfile.runtime
 git commit -m "chore: bump openclaw to v2026.X.Y"
 ```
 
@@ -589,28 +636,32 @@ Before bumping, audit the upstream changelog at `vendor/openclaw/CHANGELOG.md` f
 ## Layout
 
 ```
-oasis-claw/
-  vendor/openclaw/             # git submodule, pinned to v2026.4.26
-  extensions/
-    prompt-injection-reporting/  # report_injection tool + signed attack log + Telegram alert
-    secrets-vault/               # AES-256-GCM at-rest store + deposit_secret + redaction hook
-    approval-gate/               # forward_captcha tool + API approval library code
-    session-history/             # append-only JSONL transcripts + sandbox-isolation invariants
-    dot-swarm/                   # .swarm/ stigmergy: prompt supplement + swarm_read/compact tools + swarm-compact CompactionProvider
-    clawhub-skill-audit/         # Opus 4.7 auto-audit of newly installed skills + JSON audit trail
-    model-switcher/              # setmodel tool + /setmodel slash; hot-swap LLM provider mid-session
-    oasis-voice/                 # speech + realtime-STT provider (Piper TTS + Moonshine STT lite tier)
-    browser/                     # VENDORED: openclaw browser plugin (Chromium/Playwright); evaluate off-by-default
-  AUDIT_LOG.md                 # per-plugin audit verdict log; gates every release
+oasis-claw-core/
+  vendor/
+    openclaw/                  # git submodule, pinned to v2026.7.1-2 (source for audits)
+    oasis-voice/               # git submodule: the oasis-voice sidecar (Piper TTS + Moonshine STT)
+    oasis-semantics/           # the oasis-semantics embeddings sidecar (Python, FastAPI)
+    sandbox-skill-audit/       # audit inputs and verdicts (_meta/*.audit-verdict.json); static audit only
+  extensions/                  # 18 openclaw plugins (see "Plugins")
+    browser/                   # VENDORED: openclaw browser plugin (Chromium/Playwright); evaluate off-by-default
+  packages/openclaw-stub/      # type stub for openclaw/plugin-sdk, used by the pnpm workspace
+  patches/openclaw-6.11/       # dist patches for openclaw 2026.6.11, bind-mounted read-only per bot (see its README.md)
+  sandbox/                     # egress proxy (Go), vetter, decider, sandbox compose files, tests
+  autoreviewer/                # Telegram bot for fleet-wide intents (Node, node --test)
   scripts/
-    runtime-entrypoint.sh        # mints token, links plugins, merges config, execs gateway
-    smoke-runner.mjs             # plugin-registration smoke test (mock API, no live gateway)
-  archive/
-    hyperclaw-fork-patches/    # the 7 commits from the deprecated fork, kept as patches
-  Dockerfile.runtime           # full runtime image: openclaw + tsx + sharp + Chromium + our 10 plugins
-  docker-compose.runtime.yml   # loopback-only port binding, cap_drop ALL, non-root
-  Makefile                     # restart / recreate / rebuild / logs / healthz / smoke
-  .env.example                 # all provider keys + OPENCLAW_DEFAULT_MODEL documented
+    runtime-entrypoint.sh      # links plugins, merges config, execs gateway
+    smoke-runner.mjs           # plugin-registration smoke test (mock API, no live gateway)
+    container-engine.mk        # Docker / Podman / Colima resolution for every make target
+    claw-*                     # host-side operator tools (assets, creds, git, mail, observatory, ...)
+    tests/                     # tests for the host-side scripts
+  AUDIT_LOG.md                 # per-plugin audit verdict log; gates every release
+  Dockerfile.runtime           # full runtime image: openclaw + tsx + sharp + Chromium + our extensions
+  Dockerfile.sandbox           # exec sandbox sidecar for the SSH sandbox pilot (built FROM the runtime image)
+  Dockerfile.smoke             # smoke-test image (make smoke)
+  docker-compose.runtime.yml   # gateway + oasis-semantics + oasis-voice; loopback-only ports, cap_drop ALL, non-root
+  docker-compose.smoke.yml     # smoke test (make smoke)
+  Makefile                     # make help lists every target
+  .env.example                 # template for .env
   README.md
   LICENSE                      # MIT, matching upstream openclaw
 ```
@@ -619,19 +670,23 @@ oasis-claw/
 
 ```sh
 git clone --recurse-submodules https://github.com/oasis-main/oasis-claw-core.git
-cd oasis-claw
+cd oasis-claw-core
 pnpm install
-pnpm test
+pnpm test                 # pnpm -r run test (vitest in each workspace extension)
+pnpm smoke                # plugin-registration smoke test, no container
+make autoreviewer-test    # autoreviewer tests (node --test), no container
 ```
+
+The pnpm workspace (`pnpm-workspace.yaml`) is `extensions/*` and `packages/*`, without `extensions/browser`. The vendored `browser` plugin resolves its dependencies through the global openclaw install in `Dockerfile.runtime`.
 
 ## CI + branch model
 
-This repo follows the standard oasis-x branch model: push experiments freely to `dev`, merge to `main` requires approval AND green CI. Three workflows in `.github/workflows/`:
+This repo uses a two-branch model: push experiments freely to `dev`, merge to `main` requires approval AND green CI. Three workflows in `.github/workflows/`:
 
 | Workflow | Trigger | Blocks merge? | What it does |
 |---|---|---|---|
-| [`test.yml`](.github/workflows/test.yml) | PR + push to `dev`/`main` | **Yes** (on `main`) | `pnpm -r run test` + plugin smoke + per-extension `tsc --noEmit` |
-| [`image-build.yml`](.github/workflows/image-build.yml) | PR touching Dockerfile / entrypoint / extensions | No (informational) | Builds the runtime image, asserts the pinned Chromium revision lands, posts image size + pin status to the PR summary |
+| [`test.yml`](.github/workflows/test.yml) | PR + push to `dev`/`main` | **Yes** (on `main`) | Four jobs: `test` (`pnpm -r run test`), `shell-portability` (`scripts/lint-shell-portability.sh`), `smoke` (plugin smoke), `typecheck` (`tsc --noEmit` for each extension that has a `tsconfig.json`, except `browser`) |
+| [`image-build.yml`](.github/workflows/image-build.yml) | PR to `dev`/`main` touching `Dockerfile.runtime` / `Dockerfile.smoke` / entrypoint / extensions, + manual | No (informational) | Builds the runtime image, asserts the pinned Chromium revision lands, posts image size + pin status to the PR summary |
 | [`refresh-browser.yml`](.github/workflows/refresh-browser.yml) | Weekly cron (Mon 09:00 UTC) + manual | N/A (opens its own PR/issue) | Runs [`scripts/refresh-browser-plugin.sh`](scripts/refresh-browser-plugin.sh) — refreshes the vendored `browser` plugin against upstream openclaw, replays our patches, re-runs the audit cohort live, opens a PR on success or an issue on conflict/regression |
 
 Live LLM audits run on **refresh only**. Routine PRs trust the pre-PR audit cohort that gated the change; re-auditing on every PR would burn API credits without adding coverage we don't already have. The refresh job is the choke point through which upstream code reaches our deployed image — until its PR merges, `extensions/browser/` stays at the SHA recorded in [extensions/browser/UPSTREAM](extensions/browser/UPSTREAM).
@@ -639,7 +694,7 @@ Live LLM audits run on **refresh only**. Routine PRs trust the pre-PR audit coho
 Notifications are GitHub-native (PR comments, issue mentions, branch-protection failure emails). Telegram is reserved for user/operator workflows (`prompt-injection-reporting`, `approval-gate`, `clawhub-skill-audit`) and is not used for CI.
 
 Branch protection on `main` (set in repo settings, not in YAML):
-- Required status checks: `test` (all three jobs)
+- Required status checks: the `test.yml` jobs
 - Required reviews: 1
 - Linear history, no direct pushes
 - `dev` stays unprotected — fix on the fly
@@ -658,4 +713,4 @@ This repo replaces two earlier fork attempts:
 - `hyperclaw` (deleted 2026-04-29)
 - `oasis-claw-archive-2026-03` (archived in place)
 
-The 7 substantive commits from the `hyperclaw-security` branch are preserved as patches under `archive/hyperclaw-fork-patches/`. The architecture decision to drop the fork is documented in [`oasis-x/.swarm/state.md`](https://github.com/oasis-main/oasis-x) under the 2026-04-29 handoff note.
+The 7 substantive commits from the `hyperclaw-security` branch became the first plugins in this repo. This public tree does not include the old fork patches.
